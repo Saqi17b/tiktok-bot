@@ -62,15 +62,31 @@ def call_llm(prompt):
         msg = Anthropic().messages.create(model=CLAUDE_MODEL, max_tokens=6000,
                                           messages=[{"role": "user", "content": prompt}])
         return msg.content[0].text
-    r = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
-        headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
-        json={"contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"}},
-        timeout=180)
-    r.raise_for_status()
-    parts = r.json()["candidates"][0]["content"]["parts"]
-    return "".join(p.get("text", "") for p in parts)
+    models = [GEMINI_MODEL] + [m for m in os.getenv(
+        "GEMINI_FALLBACKS", "gemini-flash-lite-latest,gemini-2.5-flash").split(",") if m]
+    last = None
+    for attempt in range(8):                      # 503/429 = Google überlastet -> warten, neu versuchen
+        model = models[attempt % len(models)]
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+                json={"contents": [{"parts": [{"text": prompt}]}],
+                      "generationConfig": {"temperature": 1.0,
+                                           "responseMimeType": "application/json"}},
+                timeout=180)
+            if r.status_code in (429, 500, 502, 503, 504):
+                last = f"HTTP {r.status_code} ({model})"
+                print(f"Gemini: {last}, warte und versuche es erneut ...")
+                time.sleep(15 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            parts = r.json()["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts)
+        except requests.exceptions.RequestException as e:
+            last = str(e)
+            time.sleep(10)
+    raise RuntimeError(f"Gemini nicht erreichbar: {last}")
 
 def generate_script():
     history = load_history()[-40:]
