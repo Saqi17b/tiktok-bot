@@ -42,17 +42,19 @@ CARTOON_STYLE = os.getenv("CARTOON_STYLE",
     "realistic 3D cartoon style, Pixar-like animated movie still, expressive faces, "
     "big eyes, vibrant colors, cinematic lighting, highly detailed, vertical 9:16")
 
-# Stimmung der Stimme: (Tempo, Tonhöhe)
-EMOTIONS = {"normal": ("+10%", "+0Hz"), "excited": ("+22%", "+6Hz"),
-            "scary": ("-6%", "-7Hz"), "sad": ("-8%", "-5Hz"),
-            "deadpan": ("+2%", "-3Hz"), "shouting": ("+26%", "+10Hz")}
-MOODS = ["spooky", "funny", "dramatic", "romantic", "chill", "hype"]
+# Stimmung der Stimme: (Tempo %, Tonhöhe Hz, Lautstärke %)
+EMOTIONS = {"normal": (10, 0, 0), "excited": (22, 6, 0), "scary": (-6, -7, 0),
+            "sad": (-8, -5, 0), "deadpan": (2, -3, 0), "shouting": (26, 10, 0),
+            "calm": (0, 0, 0), "whisper": (-4, -2, -40), "embarrassed": (8, 5, 0),
+            "panic": (22, 8, 0), "warm": (-4, 0, 0), "sarcastic": (-3, -3, 0)}
+MOODS = ["spooky", "funny", "dramatic", "romantic", "chill", "hype", "christmas"]
 SFX_NAMES = ["none", "boom", "whoosh", "ding", "scratch", "pop", "riser"]
 GRADE = {"spooky": "eq=saturation=0.75:contrast=1.15:brightness=-0.04,",
          "funny": "eq=saturation=1.25:contrast=1.08,",
          "dramatic": "eq=saturation=0.9:contrast=1.2,",
          "romantic": "eq=saturation=1.1:brightness=0.02,",
-         "chill": "", "hype": "eq=saturation=1.35:contrast=1.12,"}
+         "chill": "", "hype": "eq=saturation=1.35:contrast=1.12,",
+         "christmas": "eq=saturation=1.15:contrast=1.06:brightness=0.01,"}
 
 CATEGORIES = [
     "Absurde Storytime, die immer unlogischer wird (dummer Humor)",
@@ -198,9 +200,10 @@ Antworte NUR mit JSON:
 
 
 # ------------------------------------------------------------------ Stimme
-async def _tts(text, mp3, rate, pitch):
+async def _tts(text, mp3, voice, rate, pitch, volume):
     import edge_tts
-    comm = edge_tts.Communicate(text, VOICE, rate=rate, pitch=pitch, boundary="WordBoundary")
+    comm = edge_tts.Communicate(text, voice, rate=rate, volume=volume, pitch=pitch,
+                                boundary="WordBoundary")
     words = []
     with open(mp3, "wb") as f:
         async for ch in comm.stream():
@@ -212,15 +215,17 @@ async def _tts(text, mp3, rate, pitch):
     return words
 
 
-def tts(text, mp3, emotion):
-    rate, pitch = EMOTIONS[emotion]
-    for attempt in range(4):
+def tts(text, mp3, emotion, voice=None, base=(0, 0)):
+    re_, pi_, vo_ = EMOTIONS[emotion]
+    rate, pitch, vol = f"{base[0] + re_:+d}%", f"{base[1] + pi_:+d}Hz", f"{vo_:+d}%"
+    for attempt in range(5):
+        v = (voice or VOICE) if attempt < 3 else VOICE      # Reserve: Standardstimme
         try:
-            words = asyncio.run(_tts(text, mp3, rate, pitch))
+            words = asyncio.run(_tts(text, mp3, v, rate, pitch, vol))
             if words and Path(mp3).stat().st_size > 1000:
                 return words
         except Exception as e:
-            print(f"Stimme-Fehler ({e}), Versuch {attempt + 1}/4")
+            print(f"Stimme-Fehler ({v}: {e}), Versuch {attempt + 1}/5")
         time.sleep(3 * (attempt + 1))
     raise RuntimeError("Sprachausgabe fehlgeschlagen")
 
@@ -274,7 +279,7 @@ def pexels_pick(query, used, work, cache):
 
 
 def make_image_pollinations(prompt, style, path):
-    text = f"{style}. {prompt}. no text, no letters, no watermark"[:800]
+    text = f"{style}. {prompt}. no text, no letters, no watermark"[:1400]
     for attempt in range(5):
         model = "flux" if attempt < 3 else "turbo"
         url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(text) +
@@ -299,9 +304,10 @@ def hz(midi):
 
 def synth_music(mood, dur):
     rng = np.random.default_rng(random.randint(0, 10**6))
-    bpm = {"spooky": 80, "funny": 116, "dramatic": 92, "romantic": 76, "chill": 90, "hype": 126}[mood]
+    bpm = {"spooky": 80, "funny": 116, "dramatic": 92, "romantic": 76, "chill": 90,
+           "hype": 126, "christmas": 96}[mood]
     minor = mood in ("spooky", "dramatic")
-    prog = [0, 8, 3, 10] if minor else [0, 7, 9, 5]
+    prog = [0, 8, 3, 10] if minor else ([0, 5, 7, 5] if mood == "christmas" else [0, 7, 9, 5])
     tri = [0, 3, 7] if minor else [0, 4, 7]
     base = 45 if minor else 48
     beat = 60.0 / bpm
@@ -359,6 +365,12 @@ def synth_music(mood, dur):
                     add(snare(0.45), t0 + q * beat)
             for e in range(8):
                 add(hat(0.35), t0 + e * beat / 2)
+        elif mood == "christmas":
+            for q in range(8):                       # Glöckchen-Arpeggio
+                add(tone(hz(root + 36 + tri[q % 3]), 0.7, 0.005, 5, "sine", 0.16), t0 + q * beat / 2)
+            for q in range(4):
+                add(hat(0.28), t0 + q * beat + beat / 2)   # Schlittenglocken
+            add(kick(0.3), t0); add(kick(0.25), t0 + 2 * beat)
         else:
             add(kick(0.4), t0); add(kick(0.35), t0 + 2 * beat)
             for q in range(4):
@@ -450,7 +462,7 @@ def ass_time(t):
     return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
 
 
-def build_ass(words, path):
+def build_ass(words, path, labels=None):
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -489,7 +501,107 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     " ".join(parts))
             lines.append(f"Dialogue: 0,{ass_time(w[1])},{ass_time(max(end, w[1] + 0.08))},Main,,0,0,0,,{text}")
             k += 1
+    for name, color, st, en in (labels or []):
+        bgr = color[4:6] + color[2:4] + color[0:2]
+        lines.append(f"Dialogue: 1,{ass_time(st)},{ass_time(en)},Main,,0,0,0,,"
+                     f"{{\\an5\\pos(540,1110)\\fs54\\c&H{bgr}&}}{name.upper()}")
     Path(path).write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+# ------------------------------------------------------------------ Fertige Geschichten
+CAST = {
+    "Erzähler": {"voice": "de-DE-SeraphinaMultilingualNeural", "base": (4, 0), "color": None},
+    "Ben": {"voice": "de-DE-FlorianMultilingualNeural", "base": (0, 2), "color": "FF8C00"},
+    "Mama": {"voice": "de-DE-KatjaNeural", "base": (0, 0), "color": "FF6FA8"},
+    "Papa": {"voice": "de-DE-ConradNeural", "base": (-2, -2), "color": "4DA6FF"},
+    "Oma": {"voice": "de-AT-IngridNeural", "base": (-14, 0), "color": "C77DFF"},
+    "Torsten": {"voice": "de-DE-KillianNeural", "base": (-2, -6), "color": "7CFC00"},
+    "Lena": {"voice": "de-DE-AmalaNeural", "base": (4, 3), "color": "00E5FF"},
+}
+ALL = ["Ben", "Mama", "Papa", "Oma", "Torsten", "Lena"]
+
+STORIES = {
+  "familienchat": {
+    "title": "Der Familienchat",
+    "caption": "Heiligabend. Falscher Chat. Die ganze Familie liest mit 😭🎄",
+    "hashtags": ["#weihnachten", "#heiligabend", "#familie", "#storytime", "#fyp"],
+    "mood": "christmas",
+    "setting": ("cozy German family Christmas Eve dinner, wooden dining table with candles and a "
+                "raclette grill, decorated Christmas tree in the background, warm golden light"),
+    "cast_desc": {
+        "Ben": "Ben, an 18-year-old boy with messy brown hair wearing a red Christmas sweater with a reindeer",
+        "Mama": "Mama, a 45-year-old woman with shoulder-length blonde hair and a green sweater",
+        "Papa": "Papa, a 50-year-old man with a short gray beard and glasses in a plaid shirt",
+        "Oma": "Oma, an 80-year-old grandmother with white curly hair, small round glasses and a purple cardigan",
+        "Torsten": "Uncle Torsten, a chubby bald 55-year-old man with a big mustache and a reindeer antler headband",
+        "Lena": "Lena, a 15-year-old girl with a black ponytail and a white sweater"},
+    # (Sprecher, Text, Emotion, Soundeffekt, Pause danach, Bild-Handlung (leer = Bild wiederverwenden), Figuren im Bild)
+    "scenes": [
+      ("Erzähler", "Heiligabend. Die ganze Familie sitzt am Tisch. Und Ben tippt heimlich eine Nachricht unterm Tisch.",
+       "sarcastic", "whoosh", None, "wide shot of the whole family sitting around the dinner table, in the foreground a boy secretly typing on his phone under the table", ALL),
+      ("Ben", "Mia, ich vermisse dich so sehr. Ich würde jetzt lieber neben dir auf dem Sofa liegen als hier.",
+       "whisper", "none", 0.3, "close up of Ben grinning and whispering into his phone under the table, the glowing screen lighting his face", ["Ben"]),
+      ("Erzähler", "Was Ben nicht merkt: Er hat den falschen Chat offen. Den Familienchat.",
+       "deadpan", "scratch", 0.5, "extreme close up of a smartphone with a green group chat, blurry chat bubbles and a thumb about to press send, dramatic lighting", []),
+      ("Mama", "Ben, Handy weg. Es ist Heiligabend.", "calm", "none", None,
+       "Mama looking sternly at Ben across the dinner table, Ben nervously smiling", ["Mama", "Ben"]),
+      ("Ben", "Ja, ja, nur kurz.", "embarrassed", "whoosh", None, "", []),
+      ("Erzähler", "Und bei Oma auf dem Tisch piept das Handy.", "calm", "ding", None,
+       "an old smartphone lying on the table next to a plate, glowing, Oma leaning in curiously", ["Oma"]),
+      ("Oma", "Ach, der Familienchat! Hat Ben geschrieben?", "warm", "none", None, "", []),
+      ("Ben", "Nein! Oma, nicht!", "panic", "pop", None,
+       "Ben frozen in panic with wide eyes and open mouth, hands raised", ["Ben"]),
+      ("Oma", "Mia, ich vermisse dich so sehr. Ich würde jetzt lieber neben dir auf dem Sofa liegen als hier.",
+       "warm", "none", 1.0, "Oma holding the phone close to her face reading dramatically like a poem, the whole family staring in shock", ["Oma", "Mama", "Papa", "Torsten", "Lena"]),
+      ("Erzähler", "Stille. Onkel Torsten verschluckt sich an seinem Glühwein.", "deadpan", "scratch", None,
+       "Uncle Torsten spitting out his mulled wine in shock, wine splashing, everyone frozen", ["Torsten"]),
+      ("Papa", "Als hier. Aha.", "sarcastic", "none", 0.7,
+       "Papa raising one eyebrow with arms crossed, a deadpan look", ["Papa"]),
+      ("Ben", "Das war... ich meinte... das Sofa hier!", "panic", "none", None,
+       "Ben sweating and grinning nervously, pointing at the couch behind him", ["Ben"]),
+      ("Lena", "Er hat noch mehr geschrieben. Er hat sich vorhin in der Gruppe ausgebreitet.", "excited", "ding", None,
+       "Lena smirking and holding up her phone triumphantly", ["Lena"]),
+      ("Ben", "Lena, nein!", "panic", "none", None, "", []),
+      ("Lena", "Mia, dein Weihnachtsgeschenk ist unterwegs. Es ist ein Herz mit Gravur. Sag nix.", "sarcastic", "none", None, "", []),
+      ("Mama", "Ein Herz mit Gravur?", "warm", "none", None,
+       "Mama with teary happy eyes and hands on her heart", ["Mama"]),
+      ("Torsten", "Ich dachte, ihr seid erst seit September zusammen!", "excited", "pop", None,
+       "Uncle Torsten laughing loudly and pointing at Ben", ["Torsten", "Ben"]),
+      ("Ben", "Bitte hört auf.", "embarrassed", "none", None,
+       "Ben burying his face in his hands, ears bright red", ["Ben"]),
+      ("Oma", "Ach, Junge, das ist doch schön. Dein Opa hat mir damals nur eine Kartoffelkiste geschenkt.", "warm", "pop", None,
+       "Oma smiling warmly while a funny flashback bubble shows a wooden crate of potatoes with a ribbon", ["Oma"]),
+      ("Erzähler", "Alle lachen. Ben lugt zwischen den Fingern hervor. Da brummt sein Handy.", "calm", "ding", None,
+       "the whole family laughing warmly around the table while Ben peeks through his fingers", ALL),
+      ("Ben", "Mia schreibt: Ich hab gerade deine Nachricht im Familienchat gesehen.", "embarrassed", "none", 0.9,
+       "Ben looking at his phone with horror, his face lit by the screen", ["Ben"]),
+      ("Ben", "Und noch eine Nachricht: Meine Mama sitzt auch drin.", "deadpan", "scratch", 0.8, "", []),
+      ("Erzähler", "Ben sackt langsam unter den Tisch. Alle prosten ihm zu.", "calm", "boom", None,
+       "Ben slowly sliding under the dining table while the whole family raises glasses to toast him, funny", ALL),
+      ("Papa", "Frohe Weihnachten, mein Sohn.", "warm", "none", None,
+       "Papa raising a glass with a big grin in warm candlelight", ["Papa"]),
+      ("Erzähler", "Der Familienchat heißt seitdem: Ben liebt Mia.", "warm", "ding", None,
+       "a smartphone showing a cozy Christmas group chat with a red heart, snow falling outside the window", []),
+    ],
+  },
+}
+
+
+def story_script(name):
+    st = STORIES[name]
+    scenes = []
+    for who, text, emo, sfx, gap, img, chars in st["scenes"]:
+        c = CAST[who]
+        sc = {"who": who, "narration": text, "emotion": emo, "sfx": sfx, "search": "family christmas",
+              "image_prompt": img, "chars": chars, "voice": c["voice"], "base": c["base"],
+              "color": c["color"]}
+        if gap is not None:
+            sc["gap"] = gap
+        scenes.append(sc)
+    return {"title": st["title"], "caption": st["caption"], "hashtags": st["hashtags"],
+            "mood": st["mood"], "setting": st["setting"], "cast_desc": st["cast_desc"],
+            "character": "", "scenes": scenes}
+
 
 # ------------------------------------------------------------------ Schnitt (ffmpeg)
 def render_shot(kind, src, frames, out, mood, start=0.0, mode="in", flash=False, pan=(0.5, 0.5)):
@@ -528,14 +640,21 @@ def render_shot(kind, src, frames, out, mood, start=0.0, mode="in", flash=False,
          "-r", str(FPS), out])
 
 
+def scene_prompt(script, sc):
+    cd = script.get("cast_desc", {})
+    parts = [sc["image_prompt"]] + [cd[c] for c in sc.get("chars", []) if c in cd]
+    parts += [script.get("character", ""), script.get("setting", "")]
+    return ". ".join(p for p in parts if p)
+
+
 def build_video(script, work: Path):
     scenes, mood = script["scenes"], script["mood"]
-    all_words = []
+    all_words, labels = [], []
     # 1) Stimme pro Szene + Dauer in ganzen Bildern
     for i, sc in enumerate(scenes):
         sc["mp3"] = work / f"s{i}.mp3"
-        sc["words"] = tts(sc["narration"], sc["mp3"], sc["emotion"])
-        gap = 0.38 if sc["emotion"] == "deadpan" else 0.16
+        sc["words"] = tts(sc["narration"], sc["mp3"], sc["emotion"], sc.get("voice"), sc.get("base", (0, 0)))
+        gap = sc.get("gap", 0.38 if sc["emotion"] == "deadpan" else 0.16)
         sc["frames"] = max(int(round((duration(sc["mp3"]) + gap) * FPS)), int(1.6 * FPS))
     total_frames = sum(s["frames"] for s in scenes)
     if total_frames / FPS < MIN_SECONDS:
@@ -546,23 +665,28 @@ def build_video(script, work: Path):
         t += sc["frames"] / FPS
         sc["end"] = t
         all_words += [(w, s + sc["start"], e + sc["start"]) for w, s, e in sc["words"]]
+        if sc.get("color") and sc["words"]:
+            labels.append((sc["who"], sc["color"], sc["start"] + sc["words"][0][1],
+                           sc["start"] + sc["words"][-1][2] + 0.15))
     total = t
     print(f"Länge: {total:.1f} s, {len(scenes)} Szenen")
 
     # 2) Bildmaterial je Szene (Cartoon-KI-Bild oder Stock-Video; Reserve: Farbfläche)
     used, cache, shots = set(), {}, []
     style = CARTOON_STYLE
+    last_img = None
     for i, sc in enumerate(scenes):
         D = sc["frames"] / FPS
         n = max(1, min(3, int(D // 2.6)))
         base = sc["frames"] // n
-        img_path = None
+        reuse = (not sc.get("image_prompt")) and bool(last_img)
+        img_path = last_img if reuse else None
         for k in range(n):
             fr = base if k < n - 1 else sc["frames"] - base * (n - 1)
             punch = (k == 0 and sc["sfx"] in ("boom", "scratch"))
             if punch:
                 mode = "punch"
-            elif k > 0:
+            elif k > 0 or reuse:
                 mode = "close"
             else:
                 mode = "in" if i % 2 == 0 else "out"
@@ -578,7 +702,7 @@ def build_video(script, work: Path):
             if spec is None:
                 if img_path is None:
                     p = work / f"img_{i}.jpg"
-                    prompt = (script.get("character", "") + ". " + sc["image_prompt"]).strip(". ")
+                    prompt = scene_prompt(script, sc)
                     print(f"Bild {i + 1}/{len(scenes)} ...")
                     img_path = p if make_image_pollinations(prompt, style, p) else False
                 spec = ("image", img_path, 0) if img_path else \
@@ -589,6 +713,7 @@ def build_video(script, work: Path):
                 print("Clip defekt, nehme Farbfläche:", str(e)[:200])
                 render_shot("color", "0x1b1b3a", fr, out, mood, 0, mode, flash=punch, pan=pan)
             shots.append(out)
+        last_img = img_path or last_img
         print(f"Szene {i + 1}/{len(scenes)} fertig ({n} Schnitt(e))")
 
     # 3) Zusammenfügen, Ton mischen, Untertitel einbrennen
@@ -596,7 +721,7 @@ def build_video(script, work: Path):
     run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "list.txt",
          "-c", "copy", "video_raw.mp4"], cwd=work)
     build_audio(scenes, total, mood, work / "mix.wav")
-    build_ass(all_words, work / "subs.ass")
+    build_ass(all_words, work / "subs.ass", labels)
     out = OUT / (re.sub(r"\W+", "_", script["title"])[:50] + f"_{int(time.time())}.mp4")
     run(["ffmpeg", "-y", "-v", "error", "-i", "video_raw.mp4", "-i", "mix.wav",
          "-vf", "ass=subs.ass", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
@@ -663,7 +788,8 @@ def upload(video: Path, caption: str):
 
 # ------------------------------------------------------------------ Ablauf
 def produce(do_upload):
-    script = generate_script()
+    story = os.getenv("STORY", "").strip().lower()
+    script = story_script(story) if story in STORIES else generate_script()
     print("Titel:", script["title"], "| Stimmung:", script["mood"])
     work = OUT / f"work_{int(time.time())}_{random.randint(100, 999)}"
     work.mkdir(parents=True)
