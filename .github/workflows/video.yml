@@ -8,6 +8,9 @@ on:
       count_list:
         description: "Anzahl als Liste, z.B. [1] oder [1,2,3]"
         default: "[1]"
+      story:
+        description: "Geschichte: familienchat (leer lassen = Zufallsgeschichte)"
+        default: "familienchat"
 permissions:
   contents: write
 jobs:
@@ -30,6 +33,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TTS_VOICE: de-DE-FlorianMultilingualNeural
+          STORY: ${{ github.event.inputs.story }}
       - name: Release erstellen
         env:
           GH_TOKEN: ${{ github.token }}
