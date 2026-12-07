@@ -1,1 +1,39 @@
 
+name: Videos erzeugen
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      count_list:
+        description: "Anzahl als Liste, z.B. [1] oder [1,2,3]"
+        default: "[1]"
+permissions:
+  contents: write
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        n: ${{ fromJSON(github.event.inputs.count_list || '[1,2,3,4,5,6,7,8,9,10]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: pip install -r requirements.txt
+      - run: python tiktok_bot.py make
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - name: Release erstellen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=$(ls output/*.mp4 | head -1)
+          gh release create "v${{ github.run_id }}-${{ matrix.n }}" "$f" \
+            --title "Video ${{ github.run_id }}-${{ matrix.n }}" \
+            --notes-file "${f%.mp4}.txt"
